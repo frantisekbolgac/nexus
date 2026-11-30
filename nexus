@@ -1,0 +1,633 @@
+#!/usr/bin/env python3
+
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from nexus_core import (
+    canonical_alias,
+    clean_endpoint,
+    connect_tunnel,
+    disconnect_all,
+    disconnect_tunnel,
+    format_forward_ports,
+    get_nexus_aliases,
+    load_tunnel,
+    runtime_state,
+    short_name,
+)
+
+
+# ======================================================================
+# Paths
+# ======================================================================
+
+PROJECT_DIR = Path(__file__).resolve().parent
+
+SYSTEM_PYTHON = Path("/usr/bin/python3")
+
+if not SYSTEM_PYTHON.exists():
+    SYSTEM_PYTHON = Path(sys.executable)
+
+VENV_PYTHON = (
+    PROJECT_DIR
+    / ".venv"
+    / "bin"
+    / "python"
+)
+
+TUI_SCRIPT = (
+    PROJECT_DIR
+    / "nexus_tui.py"
+)
+
+GUI_SCRIPT = (
+    PROJECT_DIR
+    / "nexus_gui.py"
+)
+
+
+# ======================================================================
+# Helpers
+# ======================================================================
+
+def print_result(
+    name: str,
+    result,
+) -> int:
+
+    print(
+        f"{name}: {result.message}"
+    )
+
+    for detail in result.details:
+        print(
+            f"  {detail}"
+        )
+
+    return result.code
+
+
+# ======================================================================
+# list
+# ======================================================================
+
+def cmd_list(_args) -> int:
+
+    aliases = get_nexus_aliases()
+
+    if not aliases:
+        print(
+            "No nexus-* tunnels found."
+        )
+        return 0
+
+    rows = []
+
+    for alias in aliases:
+
+        tunnel = load_tunnel(
+            alias
+        )
+
+        state = runtime_state(
+            tunnel
+        )
+
+        if tunnel.forwards:
+            forwards = ", ".join(
+                format_forward_ports(forward)
+                for forward in tunnel.forwards
+            )
+        else:
+            forwards = "-"
+
+        rows.append(
+            (
+                short_name(alias),
+                state,
+                forwards,
+            )
+        )
+
+    name_width = max(
+        len("NAME"),
+        *(len(row[0]) for row in rows),
+    )
+
+    state_width = max(
+        len("STATE"),
+        *(len(row[1]) for row in rows),
+    )
+
+    print(
+        f"{'NAME':<{name_width}}  "
+        f"{'STATE':<{state_width}}  "
+        f"FORWARDS"
+    )
+
+    print(
+        f"{'-' * name_width}  "
+        f"{'-' * state_width}  "
+        f"{'-' * 8}"
+    )
+
+    color = (
+        sys.stdout.isatty()
+        and not os.environ.get("NO_COLOR")
+        and os.environ.get("TERM") != "dumb"
+    )
+    state_colors = {"UP": "1;32", "STALE": "1;33"}
+
+    for name, state, forwards in rows:
+        state_cell = f"{state:<{state_width}}"
+        if color and state in state_colors:
+            state_cell = f"\x1b[{state_colors[state]}m{state_cell}\x1b[0m"
+
+        print(
+            f"{name:<{name_width}}  "
+            f"{state_cell}  "
+            f"{forwards}"
+        )
+
+    return 0
+
+
+# ======================================================================
+# show
+# ======================================================================
+
+def cmd_show(args) -> int:
+
+    alias = canonical_alias(
+        args.name
+    )
+
+    tunnel = load_tunnel(
+        alias
+    )
+
+    print(
+        f"Name:       {short_name(alias)}"
+    )
+
+    print(
+        f"SSH alias:  {alias}"
+    )
+
+    print(
+        "Target:     "
+        f"{tunnel.user}@"
+        f"{tunnel.hostname}:"
+        f"{tunnel.port}"
+    )
+
+    print(
+        f"State:      "
+        f"{runtime_state(tunnel)}"
+    )
+
+    if tunnel.control_path:
+        print(
+            f"Control:    "
+            f"{tunnel.control_path}"
+        )
+
+    print()
+    print("Forwards:")
+
+    if not tunnel.forwards:
+
+        print(
+            "  none"
+        )
+
+    else:
+
+        for forward in tunnel.forwards:
+
+            text = (
+                "  "
+                f"{clean_endpoint(forward.local)}"
+                "  →  "
+                f"{clean_endpoint(forward.remote)}"
+            )
+
+            if forward.label:
+                text += (
+                    f"    # "
+                    f"{forward.label}"
+                )
+
+            print(text)
+
+    return 0
+
+
+# ======================================================================
+# status
+# ======================================================================
+
+def cmd_status(args) -> int:
+
+    alias = canonical_alias(
+        args.name
+    )
+
+    tunnel = load_tunnel(
+        alias
+    )
+
+    state = runtime_state(
+        tunnel
+    )
+
+    print(
+        f"{short_name(alias)}: {state}"
+    )
+
+    return {
+        "UP": 0,
+        "DOWN": 1,
+        "STALE": 2,
+    }.get(
+        state,
+        1,
+    )
+
+
+# ======================================================================
+# connect
+# ======================================================================
+
+def cmd_connect(args) -> int:
+
+    alias = canonical_alias(
+        args.name
+    )
+
+    tunnel = load_tunnel(
+        alias
+    )
+
+    name = short_name(
+        alias
+    )
+
+    print(
+        f"Connecting {name}..."
+    )
+
+    result = connect_tunnel(
+        tunnel,
+        interactive=True,
+    )
+
+    return print_result(
+        name,
+        result,
+    )
+
+
+# ======================================================================
+# disconnect
+# ======================================================================
+
+def cmd_disconnect(args) -> int:
+
+    alias = canonical_alias(
+        args.name
+    )
+
+    tunnel = load_tunnel(
+        alias
+    )
+
+    name = short_name(
+        alias
+    )
+
+    print(
+        f"Disconnecting {name}..."
+    )
+
+    result = disconnect_tunnel(
+        tunnel
+    )
+
+    return print_result(
+        name,
+        result,
+    )
+
+
+# ======================================================================
+# disconnect-all
+# ======================================================================
+
+def cmd_disconnect_all(_args) -> int:
+
+    result = disconnect_all()
+
+    print(
+        result.message
+    )
+
+    for detail in result.details:
+        print(
+            f"  {detail}"
+        )
+
+    return result.code
+
+
+# ======================================================================
+# TUI
+# ======================================================================
+
+def cmd_tui(_args) -> int:
+
+    if not VENV_PYTHON.exists():
+
+        print(
+            "nexus: TUI Python venv not found:",
+            file=sys.stderr,
+        )
+
+        print(
+            f"  {VENV_PYTHON}",
+            file=sys.stderr,
+        )
+
+        print(
+            "Run ./install.sh first.",
+            file=sys.stderr,
+        )
+
+        return 1
+
+    if not TUI_SCRIPT.exists():
+
+        print(
+            "nexus: TUI not found:",
+            file=sys.stderr,
+        )
+
+        print(
+            f"  {TUI_SCRIPT}",
+            file=sys.stderr,
+        )
+
+        return 1
+
+    os.execv(
+        str(VENV_PYTHON),
+        [
+            str(VENV_PYTHON),
+            str(TUI_SCRIPT),
+        ],
+    )
+
+    return 0
+
+
+# ======================================================================
+# GUI
+# ======================================================================
+
+def cmd_gui(_args) -> int:
+
+    if not GUI_SCRIPT.exists():
+
+        print(
+            "nexus: GUI not found:",
+            file=sys.stderr,
+        )
+
+        print(
+            f"  {GUI_SCRIPT}",
+            file=sys.stderr,
+        )
+
+        return 1
+
+    # GUI intentionally uses system Python.
+    #
+    # No PySide / Qt dependency in the venv.
+    # nexus_gui.py talks to the system YAD executable.
+
+    os.execv(
+        str(SYSTEM_PYTHON),
+        [
+            str(SYSTEM_PYTHON),
+            str(GUI_SCRIPT),
+        ],
+    )
+
+    return 0
+
+
+# ======================================================================
+# Argument parser
+# ======================================================================
+
+def build_parser() -> argparse.ArgumentParser:
+
+    parser = argparse.ArgumentParser(
+        prog="nexus",
+        description=(
+            "Manage nexus-* SSH tunnels "
+            "defined in ~/.ssh/config."
+        ),
+    )
+
+    parser.add_argument("--version", action="version", version="%(prog)s 1.0")
+
+    sub = parser.add_subparsers(
+        dest="command",
+        required=True,
+    )
+
+    # ------------------------------------------------------------------
+    # list
+    # ------------------------------------------------------------------
+
+    p = sub.add_parser(
+        "list",
+        help="List all Nexus tunnels.",
+    )
+
+    p.set_defaults(
+        func=cmd_list
+    )
+
+    # ------------------------------------------------------------------
+    # show
+    # ------------------------------------------------------------------
+
+    p = sub.add_parser(
+        "show",
+        help="Show tunnel details.",
+    )
+
+    p.add_argument(
+        "name",
+        help=(
+            "Tunnel name with or without "
+            "the nexus- prefix."
+        ),
+    )
+
+    p.set_defaults(
+        func=cmd_show
+    )
+
+    # ------------------------------------------------------------------
+    # status
+    # ------------------------------------------------------------------
+
+    p = sub.add_parser(
+        "status",
+        help="Show tunnel runtime state.",
+    )
+
+    p.add_argument(
+        "name",
+        help=(
+            "Tunnel name with or without "
+            "the nexus- prefix."
+        ),
+    )
+
+    p.set_defaults(
+        func=cmd_status
+    )
+
+    # ------------------------------------------------------------------
+    # connect
+    # ------------------------------------------------------------------
+
+    p = sub.add_parser(
+        "connect",
+        help="Connect a tunnel.",
+    )
+
+    p.add_argument(
+        "name",
+        help=(
+            "Tunnel name with or without "
+            "the nexus- prefix."
+        ),
+    )
+
+    p.set_defaults(
+        func=cmd_connect
+    )
+
+    # ------------------------------------------------------------------
+    # disconnect
+    # ------------------------------------------------------------------
+
+    p = sub.add_parser(
+        "disconnect",
+        help="Disconnect a tunnel.",
+    )
+
+    p.add_argument(
+        "name",
+        help=(
+            "Tunnel name with or without "
+            "the nexus- prefix."
+        ),
+    )
+
+    p.set_defaults(
+        func=cmd_disconnect
+    )
+
+    # ------------------------------------------------------------------
+    # disconnect-all
+    # ------------------------------------------------------------------
+
+    p = sub.add_parser(
+        "disconnect-all",
+        help=(
+            "Disconnect all active "
+            "Nexus tunnels."
+        ),
+    )
+
+    p.set_defaults(
+        func=cmd_disconnect_all
+    )
+
+    # ------------------------------------------------------------------
+    # tui
+    # ------------------------------------------------------------------
+
+    p = sub.add_parser(
+        "tui",
+        help="Start the Nexus terminal UI.",
+    )
+
+    p.set_defaults(
+        func=cmd_tui
+    )
+
+    # ------------------------------------------------------------------
+    # gui
+    # ------------------------------------------------------------------
+
+    p = sub.add_parser(
+        "gui",
+        help="Start the Nexus graphical UI.",
+    )
+
+    p.set_defaults(
+        func=cmd_gui
+    )
+
+    return parser
+
+
+# ======================================================================
+# Main
+# ======================================================================
+
+def main() -> int:
+
+    try:
+
+        parser = build_parser()
+
+        args = parser.parse_args()
+
+        return args.func(
+            args
+        )
+
+    except KeyboardInterrupt:
+
+        print(
+            "\nInterrupted.",
+            file=sys.stderr,
+        )
+
+        return 130
+
+    except RuntimeError as exc:
+
+        print(
+            f"nexus: {exc}",
+            file=sys.stderr,
+        )
+
+        return 1
+
+
+if __name__ == "__main__":
+
+    sys.exit(
+        main()
+    )
